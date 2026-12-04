@@ -3,7 +3,7 @@ module github.com/terakoya76/shrinkr
 go 1.27.0
 
 require (
-	github.com/alecthomas/kong v1.16.1
+	github.com/alecthomas/kong v1.17.0
 	github.com/schollz/progressbar/v3 v3.19.1
 	golang.org/x/image v0.47.0
 	gopkg.in/yaml.v3 v3.0.1
