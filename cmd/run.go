@@ -132,6 +132,8 @@ func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Pre
 		err := fmt.Errorf("%s has the same output; rename this file and run again", job.OutputTakenBy)
 		return report.Result{Job: job, Action: report.ActionFailed, Err: err}
 	}
+	// A killed run leaves its partial copy. If this fails, a new copy fails too.
+	_ = os.Remove(job.OriginalPath() + plan.PartialSuffix)
 	if plan.ShouldSkip(job, overwrite) {
 		return report.Result{Job: job, Action: report.ActionSkipped, Reason: "output current"}
 	}
@@ -162,7 +164,12 @@ func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Pre
 			errors.Is(err, video.ErrNoFFmpeg) {
 			return report.Result{Job: job, Action: report.ActionSkipped, Reason: err.Error()}
 		}
+		err = errors.Join(err, removeOldOriginal(job))
 		_ = os.Remove(job.DstPath)
+		return report.Result{Job: job, Action: report.ActionFailed, Err: err}
+	}
+	if err := removeOldOriginal(job); err != nil {
+		err = errors.Join(err, os.Remove(job.DstPath))
 		return report.Result{Job: job, Action: report.ActionFailed, Err: err}
 	}
 	if err := image.CopyMetadata(ctx, r, job.SrcPath, job.DstPath); err != nil {
@@ -179,13 +186,25 @@ func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Pre
 	if job.SrcSize > 0 && p.MinSavings > 0 {
 		saved := float64(job.SrcSize-dstSize) / float64(job.SrcSize)
 		if saved < p.MinSavings {
-			_ = os.Remove(job.DstPath)
-			if err := copyOriginal(job.SrcPath, job.DstPath); err != nil {
+			reason := fmt.Sprintf("savings %.1f%% below threshold", saved*100)
+			isSource, err := job.OriginalIsSource()
+			if err != nil {
+				err = errors.Join(err, os.Remove(job.DstPath))
+				return report.Result{Job: job, Action: report.ActionFailed, Err: err}
+			}
+			if isSource {
+				// Without an output, every run would encode this file again.
+				return report.Result{
+					Job: job, Action: report.ActionCompressed, DstSize: dstSize,
+					Reason: reason + "; the original is in the same folder",
+				}
+			}
+			if err := keepOriginal(job); err != nil {
 				return report.Result{Job: job, Action: report.ActionFailed, Err: err}
 			}
 			return report.Result{
 				Job: job, Action: report.ActionCopied, DstSize: job.SrcSize,
-				Reason: fmt.Sprintf("savings %.1f%% below threshold; kept original", saved*100),
+				Reason: reason + "; kept original",
 			}
 		}
 	}
@@ -203,20 +222,67 @@ func encodeHEICToJPEG(ctx context.Context, r extcmd.Runner, job plan.Job, opts i
 	return image.EncodeJPEG(ctx, r, decoded, job.DstPath, opts)
 }
 
+// An original kept by an earlier run would count as done after a failure, and
+// would be a second copy of the photo after a success.
+func removeOldOriginal(job plan.Job) error {
+	isCopy, err := job.HasOriginalCopy()
+	if err == nil && isCopy {
+		err = os.Remove(job.OriginalPath())
+	}
+	if err != nil {
+		return fmt.Errorf("remove old original: %w", err)
+	}
+	return nil
+}
+
+func keepOriginal(job plan.Job) error {
+	if err := os.Remove(job.DstPath); err != nil {
+		return err
+	}
+	return copyOriginal(job.SrcPath, job.OriginalPath())
+}
+
+// A killed run must not leave a partial copy under the final name. A later run
+// could not tell it from another photo, and would fail each time.
 func copyOriginal(src, dst string) error {
 	sf, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer sf.Close()
-	df, err := os.Create(dst)
+	tmp := dst + plan.PartialSuffix
+	df, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return err
 	}
 	_, err = io.Copy(df, sf)
-	if err := errors.Join(err, df.Close()); err != nil {
-		// A partial copy would count as done on the next run.
-		return errors.Join(err, os.Remove(dst))
+	if err == nil {
+		// Without it, a power loss can leave the final name on missing data.
+		err = df.Sync()
+	}
+	err = errors.Join(err, df.Close())
+	if err == nil {
+		err = publishOriginal(tmp, dst)
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(tmp))
 	}
 	return nil
+}
+
+// The file that is already at dst can be the only copy of another photo.
+// Link never replaces it, but Rename does.
+func publishOriginal(tmp, dst string) error {
+	if err := os.Link(tmp, dst); err == nil {
+		return os.Remove(tmp)
+	}
+	_, err := os.Lstat(dst)
+	if errors.Is(err, os.ErrNotExist) {
+		// Some file systems, such as FAT, have no hard links.
+		return os.Rename(tmp, dst)
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%s is not a copy of this file; move it away and run again", dst)
 }

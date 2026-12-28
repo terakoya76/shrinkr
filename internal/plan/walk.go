@@ -1,12 +1,20 @@
 package plan
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 )
+
+// PartialSuffix ends the name of a copy of an original that is not complete.
+// Walk ignores such files, and the next run of the same job removes them.
+const PartialSuffix = ".shrinkr-tmp"
 
 type Job struct {
 	SrcPath string
@@ -19,6 +27,93 @@ type Job struct {
 	OutputTakenBy string
 	// OutputShared is set on the job that writes DstPath when other jobs name it in OutputTakenBy.
 	OutputShared bool
+}
+
+// OriginalPath returns where to write the source when it is kept uncompressed.
+// A HEIC or video keeps its own name, because DstPath has the extension of the
+// converted format. Every other kind goes to DstPath, and so does a video named
+// .jpg, because a HEIC next to it can have that name as its output.
+func (j Job) OriginalPath() string {
+	name := filepath.Base(j.SrcPath)
+	if (j.Kind == KindHEIC || j.Kind == KindVideo) && !strings.EqualFold(filepath.Ext(name), ".jpg") {
+		return filepath.Join(filepath.Dir(j.DstPath), name)
+	}
+	return j.DstPath
+}
+
+// OriginalIsSource reports whether OriginalPath is the source file itself, as
+// when one folder is source and destination. It must then not be written or removed.
+// After an error the answer is unknown, so the same limit applies.
+func (j Job) OriginalIsSource() (bool, error) {
+	src, err := os.Stat(j.SrcPath)
+	if err != nil {
+		return false, err
+	}
+	original, err := os.Stat(j.OriginalPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(src, original), nil
+}
+
+// HasOriginalCopy reports whether OriginalPath, under a name other than DstPath,
+// holds a copy of the source. A file with other content there is not from this
+// source, or is from an older version of it, and must not be changed.
+func (j Job) HasOriginalCopy() (bool, error) {
+	if j.OriginalPath() == j.DstPath {
+		return false, nil
+	}
+	if isSource, err := j.OriginalIsSource(); err != nil || isSource {
+		return false, err
+	}
+	return sameContent(j.SrcPath, j.OriginalPath())
+}
+
+func sameContent(src, other string) (bool, error) {
+	otherInfo, err := os.Stat(other)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return false, err
+	}
+	if !otherInfo.Mode().IsRegular() || srcInfo.Size() != otherInfo.Size() {
+		return false, nil
+	}
+	sf, err := os.Open(src)
+	if err != nil {
+		return false, err
+	}
+	defer sf.Close()
+	of, err := os.Open(other)
+	if err != nil {
+		return false, err
+	}
+	defer of.Close()
+
+	srcBuf, otherBuf := make([]byte, 64*1024), make([]byte, 64*1024)
+	for {
+		n, srcErr := io.ReadFull(sf, srcBuf)
+		m, otherErr := io.ReadFull(of, otherBuf)
+		for _, err := range []error{srcErr, otherErr} {
+			if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+				return false, err
+			}
+		}
+		if !bytes.Equal(srcBuf[:n], otherBuf[:m]) {
+			return false, nil
+		}
+		if srcErr != nil {
+			return true, nil
+		}
+	}
 }
 
 type WalkOptions struct {
@@ -53,6 +148,9 @@ func Walk(opts WalkOptions) ([]Job, error) {
 		// Skip Google Takeout sidecar JSONs and album metadata.
 		base := filepath.Base(path)
 		if strings.HasSuffix(base, ".json") || base == "metadata.json" {
+			return nil
+		}
+		if strings.HasSuffix(base, PartialSuffix) {
 			return nil
 		}
 

@@ -56,3 +56,31 @@ func TestShouldSkipWithSharedOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestShouldSkipKeptOriginalWithSharedOutput(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "b.heic")
+	dst := t.TempDir()
+	for _, path := range []string{src, filepath.Join(dst, "b.heic")} {
+		if err := os.WriteFile(path, []byte("heic"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := Job{
+		SrcPath:      src,
+		DstPath:      filepath.Join(dst, "b.jpg"),
+		Kind:         KindHEIC,
+		SrcMod:       info.ModTime().Unix(),
+		OutputShared: true,
+	}
+	if !ShouldSkip(job, false) {
+		t.Error("not skipped although the destination has a copy of the source under its original name")
+	}
+	job.SrcMod += 3600
+	if ShouldSkip(job, false) {
+		t.Error("skipped although the source is newer than its copy")
+	}
+}
