@@ -62,7 +62,7 @@ shrinkr run <src> <dst>   # Compress.
 | `--workers`                         | `NumCPU`   | Concurrent jobs.                                                                               |
 | `--dry-run`                         | off        | Plan only; write nothing.                                                                      |
 | `--min-savings 0.10`                | preset     | If the compressed output is not at least this much smaller, copy the original instead.         |
-| `--image-max-edge`                  | preset     | Long-edge cap for images.                                                                      |
+| `--image-max-edge`                  | preset     | Long-edge cap for JPEG, HEIC, and WebP. PNGs keep their size.                                  |
 | `--video-max-height`                | preset     | Height cap for videos.                                                                         |
 | `--jpeg-quality`                    | preset     | Around 82.                                                                                     |
 | `--webp-quality`                    | preset     | Around 80.                                                                                     |

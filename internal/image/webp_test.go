@@ -39,3 +39,48 @@ func TestEncodeWebPReportsFailure(t *testing.T) {
 	err := EncodeWebP(context.Background(), failingRunner("cwebp"), "src.webp", filepath.Join(t.TempDir(), "out.webp"), WebPOptions{})
 	assertShowsFailureOutput(t, err)
 }
+
+func TestEncodeWebPResize(t *testing.T) {
+	cases := []struct {
+		name    string
+		src     string
+		maxEdge int
+		want    []string
+	}{
+		{"caps the width of a landscape image", "landscape.webp", 100, []string{"100", "0"}},
+		{"caps the height of a portrait image", "portrait.webp", 100, []string{"0", "100"}},
+		{"never enlarges", "landscape.webp", 401, nil},
+		{"keeps an image that already fits", "landscape.webp", 400, nil},
+		{"has no cap at zero", "landscape.webp", 0, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := &fakeRunner{installed: "cwebp"}
+			dst := filepath.Join(t.TempDir(), "out.webp")
+			opts := WebPOptions{MaxEdge: c.maxEdge, Quality: 80}
+			if err := EncodeWebP(context.Background(), r, filepath.Join("testdata", c.src), dst, opts); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			if i := slices.Index(r.args, "-resize"); i >= 0 {
+				got = r.args[i+1 : i+3]
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("-resize %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestEncodeWebPRejectsUnreadableSize(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "src.webp")
+	writeFile(t, src, "not a webp")
+	r := &fakeRunner{installed: "cwebp"}
+	err := EncodeWebP(context.Background(), r, src, filepath.Join(t.TempDir(), "out.webp"), WebPOptions{MaxEdge: 100})
+	if err == nil {
+		t.Error("accepted a file whose size cannot be read")
+	}
+	if r.args != nil {
+		t.Error("ran cwebp without knowing the size")
+	}
+}
