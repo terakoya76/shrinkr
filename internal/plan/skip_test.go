@@ -32,3 +32,22 @@ func TestShouldSkip(t *testing.T) {
 		t.Errorf("overwrite=true should bypass skip")
 	}
 }
+
+func TestShouldSkipWithSharedOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.jpg")
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ShouldSkip(Job{SrcPath: "in/a.jpg", DstPath: path, OutputShared: true}, false) {
+		t.Error("skipped although the output may come from another file")
+	}
+	link := filepath.Join(t.TempDir(), "same")
+	if err := os.Symlink(filepath.Dir(path), link); err != nil {
+		t.Fatal(err)
+	}
+	// The mtime of a source that is a symlink is that of the link, which can be newer than the file.
+	newer := time.Now().Add(time.Hour).Unix()
+	if !ShouldSkip(Job{SrcPath: filepath.Join(link, "a.jpg"), DstPath: path, SrcMod: newer, OutputShared: true}, false) {
+		t.Error("not skipped although the job would overwrite its own source")
+	}
+}

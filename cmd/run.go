@@ -79,7 +79,11 @@ func (c *RunCmd) Run(ctx Context) error {
 
 	if c.DryRun {
 		for _, j := range jobs {
-			fmt.Printf("  %s  %s -> %s\n", j.Kind, j.SrcPath, j.DstPath)
+			note := ""
+			if j.OutputTakenBy != "" {
+				note = fmt.Sprintf("  (will fail: %s has the same output)", j.OutputTakenBy)
+			}
+			fmt.Printf("  %s  %s -> %s%s\n", j.Kind, j.SrcPath, j.DstPath, note)
 		}
 		return nil
 	}
@@ -124,6 +128,10 @@ func effectiveWorkers(n int) int {
 }
 
 func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Preset) worker.Result {
+	if job.OutputTakenBy != "" {
+		err := fmt.Errorf("%s has the same output; rename this file and run again", job.OutputTakenBy)
+		return worker.Result{Job: job, Action: worker.ActionFailed, Err: err}
+	}
 	if plan.ShouldSkip(job, false) {
 		return worker.Result{Job: job, Action: worker.ActionSkipped, Reason: "output current"}
 	}
@@ -158,7 +166,9 @@ func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Pre
 		return worker.Result{Job: job, Action: worker.ActionFailed, Err: err}
 	}
 	if err := image.CopyMetadata(ctx, r, job.SrcPath, job.DstPath); err != nil {
-		return worker.Result{Job: job, Action: worker.ActionFailed, Err: fmt.Errorf("copy metadata: %w", err)}
+		// A leftover output would count as done on the next run and hide the missing metadata.
+		err = errors.Join(fmt.Errorf("copy metadata: %w", err), os.Remove(job.DstPath))
+		return worker.Result{Job: job, Action: worker.ActionFailed, Err: err}
 	}
 	dstInfo, statErr := os.Stat(job.DstPath)
 	if statErr != nil {

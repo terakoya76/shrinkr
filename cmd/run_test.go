@@ -46,6 +46,21 @@ func (r *cwebpRunner) Run(_ context.Context, _ string, args ...string) ([]byte, 
 	return nil, os.WriteFile(args[len(args)-1], []byte("webp"), 0o600)
 }
 
+type brokenExiftool struct{}
+
+func (brokenExiftool) LookPath(name string) (string, error) {
+	if name == "exiftool" {
+		return name, nil
+	}
+	return "", errors.New("not found")
+}
+
+// A killed exiftool leaves its temporary file behind.
+func (brokenExiftool) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
+	_ = os.WriteFile(args[len(args)-1]+"_exiftool_tmp", nil, 0o600)
+	return nil, errors.New("broken")
+}
+
 func writeJPEG(path string, width, height int) error {
 	f, err := os.Create(path)
 	if err != nil {
@@ -69,6 +84,88 @@ func assertMissing(t *testing.T, path string) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("%s still exists", path)
 	}
+}
+
+func TestRunFailsInputWhoseOutputBelongsToAnotherFile(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	src, dst := t.TempDir(), t.TempDir()
+	for name, width := range map[string]int{"a.HEIC": 40, "a.jpg": 80} {
+		if err := writeJPEG(filepath.Join(src, name), width, 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An earlier run can have made the output from a.HEIC.
+	if err := writeJPEG(filepath.Join(dst, "a.jpg"), 40, 20); err != nil {
+		t.Fatal(err)
+	}
+	reportPath := filepath.Join(t.TempDir(), "report.json")
+
+	for _, run := range []string{"first", "second"} {
+		c := RunCmd{Src: src, Dst: dst, Preset: "balanced", Workers: 2, ReportPath: reportPath}
+		if err := c.Run(Context{Ctx: context.Background()}); err != nil {
+			t.Errorf("%s run: %v", run, err)
+		}
+
+		f, err := os.Open(filepath.Join(dst, "a.jpg"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := jpeg.DecodeConfig(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Width != 80 {
+			t.Errorf("%s run: output width = %d, want 80 from a.jpg", run, got.Width)
+		}
+		report, err := os.ReadFile(reportPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{`"failed": 1`, "a.jpg has the same output"} {
+			if !strings.Contains(string(report), want) {
+				t.Errorf("%s run: report = %s, want it to contain %q", run, report, want)
+			}
+		}
+	}
+}
+
+func TestRunDryRunShowsWhichInputWillFail(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	for _, name := range []string{"a.HEIC", "a.jpg"} {
+		if err := writeJPEG(filepath.Join(src, name), 40, 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	stdout := os.Stdout
+	t.Cleanup(func() { os.Stdout = stdout })
+	os.Stdout = out
+
+	c := RunCmd{Src: src, Dst: dst, Preset: "balanced", DryRun: true}
+	if err := c.Run(Context{Ctx: context.Background()}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, wantNote := range map[string]bool{"a.HEIC": true, "a.jpg": false} {
+		_, line, found := strings.Cut(string(got), filepath.Join(src, name)+" -> ")
+		if !found {
+			t.Fatalf("output = %q, want a line for %s", got, name)
+		}
+		line, _, _ = strings.Cut(line, "\n")
+		if strings.Contains(line, "a.jpg has the same output") != wantNote {
+			t.Errorf("%s: line ends with %q, want a note about the failure: %v", name, line, wantNote)
+		}
+	}
+	assertMissing(t, filepath.Join(dst, "a.jpg"))
 }
 
 func TestProcessJobHEIC(t *testing.T) {
@@ -144,5 +241,51 @@ func TestProcessJobWebPAppliesPresetSizeLimit(t *testing.T) {
 	}
 	if args := strings.Join(r.args, " "); !strings.Contains(args, "-resize 100 0 ") {
 		t.Errorf("cwebp args = %q, want -resize 100 0", args)
+	}
+}
+
+func TestProcessJobFailsAgainAfterMetadataCopyFailure(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "a.jpg")
+	if err := writeJPEG(src, 40, 20); err != nil {
+		t.Fatal(err)
+	}
+	job := plan.Job{SrcPath: src, DstPath: filepath.Join(t.TempDir(), "a.jpg"), Kind: plan.KindJPEG}
+	for _, run := range []string{"first", "second"} {
+		res := processJob(context.Background(), brokenExiftool{}, job, config.Preset{JPEGQuality: 80})
+		if res.Action != worker.ActionFailed {
+			t.Errorf("%s run: action = %v, want failed", run, res.Action)
+		}
+		assertMissing(t, job.DstPath)
+		assertMissing(t, job.DstPath+"_exiftool_tmp")
+	}
+}
+
+func TestProcessJobReportsOutputLeftAfterMetadataCopyFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove files from a read-only directory")
+	}
+	src := filepath.Join(t.TempDir(), "a.jpg")
+	if err := writeJPEG(src, 40, 20); err != nil {
+		t.Fatal(err)
+	}
+	dstDir := t.TempDir()
+	dst := filepath.Join(dstDir, "a.jpg")
+	if err := os.WriteFile(dst, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dstDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dstDir, 0o700) })
+
+	job := plan.Job{SrcPath: src, DstPath: dst, Kind: plan.KindJPEG}
+	res := processJob(context.Background(), brokenExiftool{}, job, config.Preset{JPEGQuality: 80})
+	if res.Action != worker.ActionFailed {
+		t.Fatalf("action = %v, want failed", res.Action)
+	}
+	for _, want := range []string{"copy metadata", "remove " + dst} {
+		if !strings.Contains(res.Err.Error(), want) {
+			t.Errorf("err = %q, want it to contain %q", res.Err, want)
+		}
 	}
 }

@@ -22,6 +22,8 @@ func CopyMetadata(ctx context.Context, r extcmd.Runner, src, dst string) error {
 			dst,
 		)
 		if err != nil {
+			// exiftool refuses to run while the temporary file of a killed run exists.
+			_ = os.Remove(dst + "_exiftool_tmp")
 			return fmt.Errorf("exiftool: %w: %s", err, string(out))
 		}
 	}
