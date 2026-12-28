@@ -1,8 +1,11 @@
 package plan
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -17,6 +20,17 @@ func writeSources(t *testing.T, names ...string) string {
 		}
 	}
 	return src
+}
+
+func makeUnreadable(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.Open(path); err == nil {
+		f.Close()
+		t.Skip("this user can read every file")
+	}
 }
 
 func TestJobOriginalPath(t *testing.T) {
@@ -177,21 +191,55 @@ func TestWalkFindsSharedOutputOfFilteredFile(t *testing.T) {
 }
 
 func TestWalkFindsSharedOutputOfUnreadableFile(t *testing.T) {
-	src := writeSources(t, "a.HEIC", "a.jpg")
-	unreadable := filepath.Join(src, "a.jpg")
-	if err := os.Chmod(unreadable, 0); err != nil {
+	for _, tc := range []struct {
+		unreadable, readable, output string
+	}{
+		{unreadable: "a.jpg", readable: "a.HEIC", output: "a.jpg"},
+		{unreadable: "a.avi", readable: "a.mov", output: "a.mp4"},
+	} {
+		src := writeSources(t, tc.unreadable, tc.readable)
+		makeUnreadable(t, filepath.Join(src, tc.unreadable))
+		dst := t.TempDir()
+		jobs, err := Walk(WalkOptions{Src: src, Dst: dst})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{tc.readable: tc.unreadable, tc.unreadable: ""}
+		if len(jobs) != len(want) {
+			t.Fatalf("got %+v, want one job for each of %v", jobs, want)
+		}
+		for _, job := range jobs {
+			if job.OutputTakenBy != want[job.RelPath] {
+				t.Errorf("%s: output taken by %q, want %q", job.RelPath, job.OutputTakenBy, want[job.RelPath])
+			}
+			if output := filepath.Join(dst, tc.output); job.DstPath != output {
+				t.Errorf("%s: output %q, want %q", job.RelPath, job.DstPath, output)
+			}
+		}
+	}
+}
+
+func TestWalkKeepsUnreadableFiles(t *testing.T) {
+	src := writeSources(t, "a.jpg", "no-extension", "left-out.jpg", "a.jpg.json", "readable.txt")
+	for _, name := range []string{"a.jpg", "no-extension", "left-out.jpg", "a.jpg.json"} {
+		makeUnreadable(t, filepath.Join(src, name))
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(src, "linked-directory")); err != nil {
 		t.Fatal(err)
 	}
-	if f, err := os.Open(unreadable); err == nil {
-		f.Close()
-		t.Skip("this user can read every file")
-	}
-	jobs, err := Walk(WalkOptions{Src: src, Dst: src})
+	jobs, err := Walk(WalkOptions{Src: src, Dst: t.TempDir(), ExcludeGlob: "left-out*"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(jobs) != 1 || jobs[0].RelPath != "a.HEIC" || jobs[0].OutputTakenBy != "a.jpg" {
-		t.Errorf("got %+v, want only a.HEIC with its output taken by a.jpg", jobs)
+	var got []string
+	for _, job := range jobs {
+		got = append(got, job.RelPath)
+		if !errors.Is(job.Unreadable, fs.ErrPermission) {
+			t.Errorf("%s: unreadable = %v, want a permission error", job.RelPath, job.Unreadable)
+		}
+	}
+	if want := []string{"a.jpg", "no-extension"}; !slices.Equal(got, want) {
+		t.Errorf("got jobs for %v, want %v", got, want)
 	}
 }
 

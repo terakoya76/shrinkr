@@ -165,6 +165,10 @@ func TestRunDryRunShowsWhichInputWillFail(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Unlike a file without permissions, a broken link is unreadable for root too.
+	if err := os.Symlink(filepath.Join(src, "missing"), filepath.Join(src, "b.jpg")); err != nil {
+		t.Fatal(err)
+	}
 	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
 	if err != nil {
 		t.Fatal(err)
@@ -183,17 +187,58 @@ func TestRunDryRunShowsWhichInputWillFail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, wantNote := range map[string]bool{"a.HEIC": true, "a.jpg": false} {
+	for name, wantNote := range map[string]string{
+		"a.HEIC": "a.jpg has the same output",
+		"a.jpg":  "",
+		"b.jpg":  "no such file or directory",
+	} {
 		_, line, found := strings.Cut(string(got), filepath.Join(src, name)+" -> ")
 		if !found {
 			t.Fatalf("output = %q, want a line for %s", got, name)
 		}
 		line, _, _ = strings.Cut(line, "\n")
-		if strings.Contains(line, "a.jpg has the same output") != wantNote {
-			t.Errorf("%s: line ends with %q, want a note about the failure: %v", name, line, wantNote)
+		if strings.Contains(line, "will fail") != (wantNote != "") || !strings.Contains(line, wantNote) {
+			t.Errorf("%s: line ends with %q, want the failure note %q", name, line, wantNote)
 		}
 	}
 	assertMissing(t, filepath.Join(dst, "a.jpg"))
+}
+
+func TestRunFailsUnreadableFile(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	src, dst := t.TempDir(), t.TempDir()
+	path := filepath.Join(src, "a.jpg")
+	if err := writeJPEG(path, 40, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.Open(path); err == nil {
+		f.Close()
+		t.Skip("this user can read every file")
+	}
+	earlierOutput := filepath.Join(dst, "a.jpg")
+	if err := os.WriteFile(earlierOutput, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reportPath := filepath.Join(t.TempDir(), "report.json")
+	c := RunCmd{Src: src, Dst: dst, Preset: "balanced", Overwrite: true, ReportPath: reportPath}
+	if err := c.Run(Context{Ctx: context.Background()}); err == nil {
+		t.Error("run succeeded, want an error because every job failed")
+	}
+	report, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"failed": 1`, `"rel": "a.jpg"`, "permission denied"} {
+		if !strings.Contains(string(report), want) {
+			t.Errorf("report = %s, want it to contain %q", report, want)
+		}
+	}
+	if got, err := os.ReadFile(earlierOutput); err != nil || string(got) != "old" {
+		t.Errorf("output = %q, %v, want the earlier output kept", got, err)
+	}
 }
 
 func TestRunOverwrite(t *testing.T) {
