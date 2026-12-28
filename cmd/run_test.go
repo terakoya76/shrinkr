@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"image"
@@ -184,13 +185,71 @@ func TestRunDryRunShowsWhichInputWillFail(t *testing.T) {
 	assertMissing(t, filepath.Join(dst, "a.jpg"))
 }
 
+func TestRunOverwrite(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	src, dst := t.TempDir(), t.TempDir()
+	if err := writeJPEG(filepath.Join(src, "a.jpg"), 80, 20); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(dst, "a.jpg")
+	if err := os.WriteFile(output, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, overwrite := range []bool{false, true} {
+		c := RunCmd{Src: src, Dst: dst, Preset: "balanced", Overwrite: overwrite}
+		if err := c.Run(Context{Ctx: context.Background()}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replaced := string(got) != "old"; replaced != overwrite {
+			t.Errorf("overwrite=%v: output replaced = %v", overwrite, replaced)
+		}
+	}
+}
+
+func TestRunOverwriteKeepsSourceThatIsItsOwnOutput(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.jpg")
+	if err := writeJPEG(path, 80, 20); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportPath := filepath.Join(t.TempDir(), "report.json")
+	c := RunCmd{Src: dir, Dst: dir, Preset: "balanced", Overwrite: true, ReportPath: reportPath}
+	if err := c.Run(Context{Ctx: context.Background()}); err != nil {
+		t.Errorf("run: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Error("the source changed")
+	}
+	// A photo too small to compress keeps its bytes even when it is processed.
+	report, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(report), `"skipped": 1`) {
+		t.Errorf("report = %s, want the source skipped", report)
+	}
+}
+
 func TestProcessJobHEIC(t *testing.T) {
 	preset := config.Preset{ImageMaxEdge: 100, JPEGQuality: 80}
 
 	t.Run("applies the size limit of the preset", func(t *testing.T) {
 		job := heicJob(t)
 		r := &heifRunner{convert: func(dst string) error { return writeJPEG(dst, 400, 200) }}
-		res := processJob(context.Background(), r, job, preset)
+		res := processJob(context.Background(), r, job, preset, false)
 		if res.Action != report.ActionCompressed {
 			t.Fatalf("action = %v, err = %v", res.Action, res.Err)
 		}
@@ -211,7 +270,7 @@ func TestProcessJobHEIC(t *testing.T) {
 
 	t.Run("skips the file without heif-convert", func(t *testing.T) {
 		job := heicJob(t)
-		res := processJob(context.Background(), &heifRunner{}, job, preset)
+		res := processJob(context.Background(), &heifRunner{}, job, preset, false)
 		if res.Action != report.ActionSkipped {
 			t.Errorf("action = %v, want skipped", res.Action)
 		}
@@ -221,7 +280,7 @@ func TestProcessJobHEIC(t *testing.T) {
 	t.Run("fails and leaves no files when heif-convert fails", func(t *testing.T) {
 		job := heicJob(t)
 		r := &heifRunner{convert: func(string) error { return errors.New("broken") }}
-		res := processJob(context.Background(), r, job, preset)
+		res := processJob(context.Background(), r, job, preset, false)
 		if res.Action != report.ActionFailed {
 			t.Errorf("action = %v, want failed", res.Action)
 		}
@@ -235,7 +294,7 @@ func TestProcessJobHEIC(t *testing.T) {
 	t.Run("fails and leaves no files when the decoded photo is unreadable", func(t *testing.T) {
 		job := heicJob(t)
 		r := &heifRunner{convert: func(dst string) error { return os.WriteFile(dst, []byte("broken"), 0o600) }}
-		res := processJob(context.Background(), r, job, preset)
+		res := processJob(context.Background(), r, job, preset, false)
 		if res.Action != report.ActionFailed {
 			t.Errorf("action = %v, want failed", res.Action)
 		}
@@ -251,7 +310,7 @@ func TestProcessJobWebPAppliesPresetSizeLimit(t *testing.T) {
 		Kind:    plan.KindWebP,
 	}
 	r := &cwebpRunner{}
-	res := processJob(context.Background(), r, job, config.Preset{ImageMaxEdge: 100, WebPQuality: 80})
+	res := processJob(context.Background(), r, job, config.Preset{ImageMaxEdge: 100, WebPQuality: 80}, false)
 	if res.Action != report.ActionCompressed {
 		t.Fatalf("action = %v, err = %v", res.Action, res.Err)
 	}
@@ -267,7 +326,7 @@ func TestProcessJobFailsAgainAfterMetadataCopyFailure(t *testing.T) {
 	}
 	job := plan.Job{SrcPath: src, DstPath: filepath.Join(t.TempDir(), "a.jpg"), Kind: plan.KindJPEG}
 	for _, run := range []string{"first", "second"} {
-		res := processJob(context.Background(), brokenExiftool{}, job, config.Preset{JPEGQuality: 80})
+		res := processJob(context.Background(), brokenExiftool{}, job, config.Preset{JPEGQuality: 80}, false)
 		if res.Action != report.ActionFailed {
 			t.Errorf("%s run: action = %v, want failed", run, res.Action)
 		}
@@ -295,7 +354,7 @@ func TestProcessJobReportsOutputLeftAfterMetadataCopyFailure(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dstDir, 0o700) })
 
 	job := plan.Job{SrcPath: src, DstPath: dst, Kind: plan.KindJPEG}
-	res := processJob(context.Background(), brokenExiftool{}, job, config.Preset{JPEGQuality: 80})
+	res := processJob(context.Background(), brokenExiftool{}, job, config.Preset{JPEGQuality: 80}, false)
 	if res.Action != report.ActionFailed {
 		t.Fatalf("action = %v, want failed", res.Action)
 	}
@@ -312,7 +371,7 @@ func TestProcessJobLeavesNoPartialCopyOfOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := plan.Job{SrcPath: src, DstPath: filepath.Join(t.TempDir(), "a.webp"), Kind: plan.KindWebP, SrcSize: 1}
-	res := processJob(context.Background(), &sourceBreakingCWebP{src: src}, job, config.Preset{MinSavings: 0.1, WebPQuality: 80})
+	res := processJob(context.Background(), &sourceBreakingCWebP{src: src}, job, config.Preset{MinSavings: 0.1, WebPQuality: 80}, false)
 	if res.Action != report.ActionFailed {
 		t.Fatalf("action = %v, want failed", res.Action)
 	}

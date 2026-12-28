@@ -47,7 +47,12 @@ func TestShouldSkipWithSharedOutput(t *testing.T) {
 	}
 	// The mtime of a source that is a symlink is that of the link, which can be newer than the file.
 	newer := time.Now().Add(time.Hour).Unix()
-	if !ShouldSkip(Job{SrcPath: filepath.Join(link, "a.jpg"), DstPath: path, SrcMod: newer, OutputShared: true}, false) {
-		t.Error("not skipped although the job would overwrite its own source")
+	for _, shared := range []bool{false, true} {
+		for _, overwrite := range []bool{false, true} {
+			job := Job{SrcPath: filepath.Join(link, "a.jpg"), DstPath: path, SrcMod: newer, OutputShared: shared}
+			if !ShouldSkip(job, overwrite) {
+				t.Errorf("shared=%v overwrite=%v: not skipped although the job would overwrite its own source", shared, overwrite)
+			}
+		}
 	}
 }
