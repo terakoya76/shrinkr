@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/image/webp"
 
-	"github.com/terakoya76/shrinkr/internal/runner"
+	"github.com/terakoya76/shrinkr/internal/extcmd"
 )
 
 var ErrNoCWebP = errors.New("cwebp not installed; skipping WebP file")
@@ -24,7 +24,7 @@ type WebPOptions struct {
 // most opts.MaxEdge. There is no pure-Go WebP encoder in the standard library,
 // so if cwebp is missing we return ErrNoCWebP and the caller reports it as a
 // skip.
-func EncodeWebP(ctx context.Context, r runner.Runner, src, dst string, opts WebPOptions) error {
+func EncodeWebP(ctx context.Context, r extcmd.Runner, src, dst string, opts WebPOptions) error {
 	if _, err := r.LookPath("cwebp"); err != nil {
 		return ErrNoCWebP
 	}

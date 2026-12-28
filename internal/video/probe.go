@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/terakoya76/shrinkr/internal/runner"
+	"github.com/terakoya76/shrinkr/internal/extcmd"
 )
 
 type Info struct {
@@ -19,7 +19,7 @@ type Info struct {
 
 // Probe reports basic stream info via ffprobe. Returns a zero-value Info if
 // ffprobe is not available (caller falls back to default encoding params).
-func Probe(ctx context.Context, r runner.Runner, path string) (Info, error) {
+func Probe(ctx context.Context, r extcmd.Runner, path string) (Info, error) {
 	if _, err := r.LookPath("ffprobe"); err != nil {
 		return Info{}, nil
 	}

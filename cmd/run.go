@@ -12,10 +12,10 @@ import (
 	"github.com/schollz/progressbar/v3"
 
 	"github.com/terakoya76/shrinkr/internal/config"
+	"github.com/terakoya76/shrinkr/internal/extcmd"
 	"github.com/terakoya76/shrinkr/internal/image"
 	"github.com/terakoya76/shrinkr/internal/plan"
 	"github.com/terakoya76/shrinkr/internal/report"
-	"github.com/terakoya76/shrinkr/internal/runner"
 	"github.com/terakoya76/shrinkr/internal/video"
 	"github.com/terakoya76/shrinkr/internal/worker"
 )
@@ -84,7 +84,7 @@ func (c *RunCmd) Run(ctx Context) error {
 		return nil
 	}
 
-	r := runner.Exec{}
+	r := extcmd.Exec{}
 	rec := report.New()
 	bar := progressbar.NewOptions(len(jobs),
 		progressbar.OptionSetDescription("compressing"),
@@ -123,7 +123,7 @@ func effectiveWorkers(n int) int {
 	return runtime.NumCPU()
 }
 
-func processJob(ctx context.Context, r runner.Runner, job plan.Job, p config.Preset) worker.Result {
+func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Preset) worker.Result {
 	if plan.ShouldSkip(job, false) {
 		return worker.Result{Job: job, Action: worker.ActionSkipped, Reason: "output current"}
 	}
@@ -184,7 +184,7 @@ func processJob(ctx context.Context, r runner.Runner, job plan.Job, p config.Pre
 
 // Google Photos handles JPEG identically to HEIC for timeline placement as long
 // as EXIF DateTimeOriginal is preserved.
-func encodeHEICToJPEG(ctx context.Context, r runner.Runner, job plan.Job, opts image.JPEGOptions) error {
+func encodeHEICToJPEG(ctx context.Context, r extcmd.Runner, job plan.Job, opts image.JPEGOptions) error {
 	decoded, err := image.DecodeHEIC(ctx, r, job.SrcPath, filepath.Dir(job.DstPath))
 	if err != nil {
 		return err

@@ -6,13 +6,13 @@ import (
 	"os"
 	"time"
 
-	"github.com/terakoya76/shrinkr/internal/runner"
+	"github.com/terakoya76/shrinkr/internal/extcmd"
 )
 
 // CopyMetadata copies EXIF/XMP tags from src to dst using exiftool when
 // available. If exiftool is not installed the call is a no-op and returns nil.
 // dst's mtime is also aligned to src's mtime regardless.
-func CopyMetadata(ctx context.Context, r runner.Runner, src, dst string) error {
+func CopyMetadata(ctx context.Context, r extcmd.Runner, src, dst string) error {
 	if _, err := r.LookPath("exiftool"); err == nil {
 		out, err := r.Run(ctx, "exiftool",
 			"-TagsFromFile", src,

@@ -1,6 +1,6 @@
-// Package runner abstracts external command execution so image/video handlers
+// Package extcmd abstracts external command execution so image/video handlers
 // can be unit-tested without shelling out to real binaries.
-package runner
+package extcmd
 
 import (
 	"context"
