@@ -103,6 +103,17 @@ func assertMissing(t *testing.T, path string) {
 	}
 }
 
+func assertContent(t *testing.T, path, want string) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Errorf("%s = %q, want %q", path, got, want)
+	}
+}
+
 func TestRunFailsInputWhoseOutputBelongsToAnotherFile(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	src, dst := t.TempDir(), t.TempDir()
@@ -303,6 +314,20 @@ func TestProcessJobHEIC(t *testing.T) {
 	})
 }
 
+func TestProcessJobKeepsPNGOutputEqualToSource(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "a.png")
+	if err := os.WriteFile(src, []byte("png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	job := plan.Job{SrcPath: src, DstPath: filepath.Join(t.TempDir(), "a.png"), Kind: plan.KindPNG, SrcSize: 3}
+	// Without oxipng, the output is a plain copy of the source.
+	res := processJob(context.Background(), &heifRunner{}, job, config.Preset{}, false)
+	if res.Action != report.ActionCompressed {
+		t.Fatalf("action = %v, err = %v, want compressed", res.Action, res.Err)
+	}
+	assertContent(t, job.DstPath, "png")
+}
+
 func TestProcessJobWebPAppliesPresetSizeLimit(t *testing.T) {
 	job := plan.Job{
 		SrcPath: filepath.Join("..", "internal", "image", "testdata", "landscape.webp"),
@@ -376,4 +401,149 @@ func TestProcessJobLeavesNoPartialCopyOfOriginal(t *testing.T) {
 		t.Fatalf("action = %v, want failed", res.Action)
 	}
 	assertMissing(t, job.DstPath)
+	assertMissing(t, job.DstPath+plan.PartialSuffix)
+}
+
+func TestProcessJobKeepsNameOfUncompressedOriginal(t *testing.T) {
+	keep := config.Preset{JPEGQuality: 80, MinSavings: 0.1}
+	compress := config.Preset{JPEGQuality: 80}
+	r := &heifRunner{convert: func(dst string) error { return writeJPEG(dst, 40, 20) }}
+	run := func(t *testing.T, job plan.Job, p config.Preset, overwrite bool, want report.Action) {
+		t.Helper()
+		if res := processJob(context.Background(), r, job, p, overwrite); res.Action != want {
+			t.Fatalf("action = %v, err = %v, want %v", res.Action, res.Err, want)
+		}
+	}
+
+	t.Run("next run skips it", func(t *testing.T) {
+		job := heicJob(t)
+		kept := filepath.Join(filepath.Dir(job.DstPath), "a.heic")
+		run(t, job, keep, false, report.ActionCopied)
+		assertContent(t, kept, "heic")
+		assertMissing(t, job.DstPath)
+		run(t, job, keep, false, report.ActionSkipped)
+	})
+
+	t.Run("a compressed output replaces it", func(t *testing.T) {
+		job := heicJob(t)
+		run(t, job, keep, false, report.ActionCopied)
+		run(t, job, compress, true, report.ActionCompressed)
+		assertMissing(t, filepath.Join(filepath.Dir(job.DstPath), "a.heic"))
+	})
+
+	t.Run("a failed forced run does not leave it to be skipped", func(t *testing.T) {
+		job := heicJob(t)
+		run(t, job, keep, false, report.ActionCopied)
+		broken := &heifRunner{convert: func(string) error { return errors.New("broken") }}
+		for _, overwrite := range []bool{true, false} {
+			if res := processJob(context.Background(), broken, job, keep, overwrite); res.Action != report.ActionFailed {
+				t.Errorf("overwrite=%v: action = %v, want failed", overwrite, res.Action)
+			}
+		}
+	})
+
+	t.Run("another file with its name is not changed", func(t *testing.T) {
+		broken := &heifRunner{convert: func(string) error { return errors.New("broken") }}
+		for _, tc := range []struct {
+			name   string
+			runner *heifRunner
+			preset config.Preset
+			want   report.Action
+		}{
+			{"compressed", r, compress, report.ActionCompressed},
+			{"failed", broken, compress, report.ActionFailed},
+			{"not compressed enough", r, keep, report.ActionFailed},
+		} {
+			for _, overwrite := range []bool{false, true} {
+				job := heicJob(t)
+				other := filepath.Join(filepath.Dir(job.DstPath), "a.heic")
+				if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				// The same size as the source, and newer than it.
+				if err := os.WriteFile(other, []byte("2019"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				res := processJob(context.Background(), tc.runner, job, tc.preset, overwrite)
+				if res.Action != tc.want {
+					t.Errorf("%s, overwrite=%v: action = %v, err = %v, want %v", tc.name, overwrite, res.Action, res.Err, tc.want)
+				}
+				assertContent(t, other, "2019")
+				if tc.want == report.ActionFailed {
+					assertMissing(t, job.DstPath)
+				}
+			}
+		}
+	})
+
+	t.Run("the partial copy of a killed run is removed", func(t *testing.T) {
+		for _, tc := range []struct {
+			preset config.Preset
+			want   report.Action
+		}{
+			{keep, report.ActionCopied},
+			{compress, report.ActionCompressed},
+		} {
+			job := heicJob(t)
+			kept := filepath.Join(filepath.Dir(job.DstPath), "a.heic")
+			if err := os.MkdirAll(filepath.Dir(kept), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(kept+plan.PartialSuffix, []byte("partial"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			run(t, job, tc.preset, false, tc.want)
+			assertMissing(t, kept+plan.PartialSuffix)
+			if tc.want == report.ActionCopied {
+				assertContent(t, kept, "heic")
+			}
+		}
+	})
+
+	t.Run("a destination that links to the source folder keeps the source", func(t *testing.T) {
+		job := heicJob(t)
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(filepath.Dir(job.SrcPath), link); err != nil {
+			t.Fatal(err)
+		}
+		job.DstPath = filepath.Join(link, "a.jpg")
+		run(t, job, compress, true, report.ActionCompressed)
+		assertContent(t, job.SrcPath, "heic")
+		run(t, job, keep, true, report.ActionCompressed)
+		assertContent(t, job.SrcPath, "heic")
+	})
+
+	t.Run("one folder as source and destination keeps the source", func(t *testing.T) {
+		job := heicJob(t)
+		job.DstPath = filepath.Join(filepath.Dir(job.SrcPath), "a.jpg")
+		run(t, job, keep, false, report.ActionCompressed)
+		assertContent(t, job.SrcPath, "heic")
+		f, err := os.Open(job.DstPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := jpeg.DecodeConfig(f); err != nil {
+			t.Errorf("a.jpg is not a JPEG: %v", err)
+		}
+		run(t, job, keep, false, report.ActionSkipped)
+		run(t, job, compress, true, report.ActionCompressed)
+		assertContent(t, job.SrcPath, "heic")
+	})
+}
+
+func TestPublishOriginalWithoutHardLinks(t *testing.T) {
+	// A directory cannot be hard-linked, as no file can on FAT.
+	tmp := filepath.Join(t.TempDir(), "a.heic"+plan.PartialSuffix)
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "a.heic")
+	if err := publishOriginal(tmp, dst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dst); err != nil {
+		t.Error(err)
+	}
+	assertMissing(t, tmp)
 }

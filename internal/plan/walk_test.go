@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +17,77 @@ func writeSources(t *testing.T, names ...string) string {
 		}
 	}
 	return src
+}
+
+func TestJobOriginalPath(t *testing.T) {
+	for _, tc := range []struct {
+		src, dst string
+		kind     Kind
+		want     string
+	}{
+		{"in/a.HEIC", "out/a.jpg", KindHEIC, "out/a.HEIC"},
+		{"in/a.mov", "out/a.mp4", KindVideo, "out/a.mov"},
+		{"in/a.mp4", "out/a.mp4", KindVideo, "out/a.mp4"},
+		// The file holds JPEG data, so the output name fits it better than its own name.
+		{"in/a.HEIC", "out/a.jpg", KindJPEG, "out/a.jpg"},
+	} {
+		job := Job{SrcPath: filepath.FromSlash(tc.src), DstPath: filepath.FromSlash(tc.dst), Kind: tc.kind}
+		if got := job.OriginalPath(); got != filepath.FromSlash(tc.want) {
+			t.Errorf("%s (%s): got %q, want %q", tc.src, tc.kind, got, tc.want)
+		}
+	}
+}
+
+func TestJobOriginalPathIsNoOutputOfAnotherFile(t *testing.T) {
+	src := writeSources(t, "a.heic", "b.HEIC", "c.mov")
+	for _, name := range []string{"a.jpg", "b.JPG", "c.heic"} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte("\x00\x00\x00\x18ftypisom"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs, err := Walk(WalkOptions{Src: src, Dst: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range jobs {
+		for _, other := range jobs {
+			if job.RelPath != other.RelPath && strings.EqualFold(job.OriginalPath(), other.DstPath) {
+				t.Errorf("%s is kept at %s, the output of %s", job.RelPath, job.OriginalPath(), other.RelPath)
+			}
+		}
+	}
+}
+
+func TestJobOriginalIsSourceWithUnreadableSource(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "a.heic")
+	for _, dst := range []string{dir, t.TempDir()} {
+		job := Job{SrcPath: src, DstPath: filepath.Join(dst, "a.jpg"), Kind: KindHEIC}
+		if _, err := job.OriginalIsSource(); err == nil {
+			t.Errorf("destination %s: want an error, because the answer is unknown", dst)
+		}
+	}
+}
+
+func TestJobHasOriginalCopyComparesWholeFile(t *testing.T) {
+	job := Job{
+		SrcPath: filepath.Join(t.TempDir(), "a.mov"),
+		DstPath: filepath.Join(t.TempDir(), "a.mp4"),
+		Kind:    KindVideo,
+	}
+	content := make([]byte, 200*1024)
+	if err := os.WriteFile(job.SrcPath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for last, want := range map[byte]bool{0: true, 1: false} {
+		content[len(content)-1] = last
+		if err := os.WriteFile(job.OriginalPath(), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := job.HasOriginalCopy(); got != want || err != nil {
+			t.Errorf("last byte %d: got %v, %v, want %v", last, got, err, want)
+		}
+	}
 }
 
 func TestWalkMirrorsTreeAndRewritesHEICandVideo(t *testing.T) {
@@ -36,6 +108,9 @@ func TestWalkMirrorsTreeAndRewritesHEICandVideo(t *testing.T) {
 	mustWrite("b/clip1", ".mov")
 	mustWrite("b/clip2", ".mp4")
 	mustWrite("b/metadata", ".json") // must be skipped
+	if err := os.WriteFile(filepath.Join(src, "a", "photo1.jpg"+PartialSuffix), []byte("\xff\xd8\xff"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	jobs, err := Walk(WalkOptions{Src: src, Dst: dst})
 	if err != nil {
