@@ -1,55 +1,19 @@
-// Package worker runs a bounded fan-out over Jobs. It never aborts on
-// single-job failures — the caller inspects the returned Results.
+// Package worker runs a bounded fan-out over jobs of any type. It never aborts
+// on single-job failures — the handler reports a failure in its result.
 package worker
 
 import (
 	"context"
 	"sync"
-
-	"github.com/terakoya76/shrinkr/internal/plan"
 )
-
-type Action int
-
-const (
-	ActionCompressed Action = iota
-	ActionCopied
-	ActionSkipped
-	ActionFailed
-)
-
-func (a Action) String() string {
-	switch a {
-	case ActionCompressed:
-		return "compressed"
-	case ActionCopied:
-		return "copied"
-	case ActionSkipped:
-		return "skipped"
-	case ActionFailed:
-		return "failed"
-	default:
-		return "unknown"
-	}
-}
-
-type Result struct {
-	Job     plan.Job
-	Action  Action
-	DstSize int64
-	Reason  string
-	Err     error
-}
-
-type Handler func(ctx context.Context, job plan.Job) Result
 
 // Run executes handler for every job with at most workers concurrent goroutines.
-// It streams every Result to onResult in the order jobs complete.
-func Run(ctx context.Context, jobs []plan.Job, workers int, handler Handler, onResult func(Result)) {
+// It streams every result to onResult in the order jobs complete.
+func Run[Job, Result any](ctx context.Context, jobs []Job, workers int, handler func(context.Context, Job) Result, onResult func(Result)) {
 	if workers < 1 {
 		workers = 1
 	}
-	jobCh := make(chan plan.Job)
+	jobCh := make(chan Job)
 	resCh := make(chan Result)
 
 	var wg sync.WaitGroup

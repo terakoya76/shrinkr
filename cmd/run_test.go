@@ -12,7 +12,7 @@ import (
 
 	"github.com/terakoya76/shrinkr/internal/config"
 	"github.com/terakoya76/shrinkr/internal/plan"
-	"github.com/terakoya76/shrinkr/internal/worker"
+	"github.com/terakoya76/shrinkr/internal/report"
 )
 
 type heifRunner struct {
@@ -175,7 +175,7 @@ func TestProcessJobHEIC(t *testing.T) {
 		job := heicJob(t)
 		r := &heifRunner{convert: func(dst string) error { return writeJPEG(dst, 400, 200) }}
 		res := processJob(context.Background(), r, job, preset)
-		if res.Action != worker.ActionCompressed {
+		if res.Action != report.ActionCompressed {
 			t.Fatalf("action = %v, err = %v", res.Action, res.Err)
 		}
 		f, err := os.Open(job.DstPath)
@@ -196,7 +196,7 @@ func TestProcessJobHEIC(t *testing.T) {
 	t.Run("skips the file without heif-convert", func(t *testing.T) {
 		job := heicJob(t)
 		res := processJob(context.Background(), &heifRunner{}, job, preset)
-		if res.Action != worker.ActionSkipped {
+		if res.Action != report.ActionSkipped {
 			t.Errorf("action = %v, want skipped", res.Action)
 		}
 		assertMissing(t, filepath.Dir(job.DstPath))
@@ -206,7 +206,7 @@ func TestProcessJobHEIC(t *testing.T) {
 		job := heicJob(t)
 		r := &heifRunner{convert: func(string) error { return errors.New("broken") }}
 		res := processJob(context.Background(), r, job, preset)
-		if res.Action != worker.ActionFailed {
+		if res.Action != report.ActionFailed {
 			t.Errorf("action = %v, want failed", res.Action)
 		}
 		assertMissing(t, job.DstPath)
@@ -220,7 +220,7 @@ func TestProcessJobHEIC(t *testing.T) {
 		job := heicJob(t)
 		r := &heifRunner{convert: func(dst string) error { return os.WriteFile(dst, []byte("broken"), 0o600) }}
 		res := processJob(context.Background(), r, job, preset)
-		if res.Action != worker.ActionFailed {
+		if res.Action != report.ActionFailed {
 			t.Errorf("action = %v, want failed", res.Action)
 		}
 		assertMissing(t, job.DstPath)
@@ -236,7 +236,7 @@ func TestProcessJobWebPAppliesPresetSizeLimit(t *testing.T) {
 	}
 	r := &cwebpRunner{}
 	res := processJob(context.Background(), r, job, config.Preset{ImageMaxEdge: 100, WebPQuality: 80})
-	if res.Action != worker.ActionCompressed {
+	if res.Action != report.ActionCompressed {
 		t.Fatalf("action = %v, err = %v", res.Action, res.Err)
 	}
 	if args := strings.Join(r.args, " "); !strings.Contains(args, "-resize 100 0 ") {
@@ -252,7 +252,7 @@ func TestProcessJobFailsAgainAfterMetadataCopyFailure(t *testing.T) {
 	job := plan.Job{SrcPath: src, DstPath: filepath.Join(t.TempDir(), "a.jpg"), Kind: plan.KindJPEG}
 	for _, run := range []string{"first", "second"} {
 		res := processJob(context.Background(), brokenExiftool{}, job, config.Preset{JPEGQuality: 80})
-		if res.Action != worker.ActionFailed {
+		if res.Action != report.ActionFailed {
 			t.Errorf("%s run: action = %v, want failed", run, res.Action)
 		}
 		assertMissing(t, job.DstPath)
@@ -280,7 +280,7 @@ func TestProcessJobReportsOutputLeftAfterMetadataCopyFailure(t *testing.T) {
 
 	job := plan.Job{SrcPath: src, DstPath: dst, Kind: plan.KindJPEG}
 	res := processJob(context.Background(), brokenExiftool{}, job, config.Preset{JPEGQuality: 80})
-	if res.Action != worker.ActionFailed {
+	if res.Action != report.ActionFailed {
 		t.Fatalf("action = %v, want failed", res.Action)
 	}
 	for _, want := range []string{"copy metadata", "remove " + dst} {
