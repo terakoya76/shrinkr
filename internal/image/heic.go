@@ -5,34 +5,35 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/terakoya76/shrinkr/internal/runner"
 )
 
 var ErrNoHEIFConvert = errors.New("heif-convert not installed; skipping HEIC file")
 
-// EncodeHEICtoJPEG converts HEIC to JPEG via heif-convert then re-encodes with
-// EncodeJPEG. Google Photos handles JPEG identically to HEIC for timeline
-// placement as long as EXIF DateTimeOriginal is preserved.
-func EncodeHEICtoJPEG(ctx context.Context, r runner.Runner, src, dst string, opts JPEGOptions) error {
+// DecodeHEIC converts src to a temporary near-lossless JPEG via heif-convert
+// and returns its path. The caller compresses it and removes it. It creates
+// dstDir, where the caller writes the result, before the conversion so that an
+// unusable destination fails first. It returns ErrNoHEIFConvert when
+// heif-convert is not installed.
+func DecodeHEIC(ctx context.Context, r runner.Runner, src, dstDir string) (string, error) {
 	if _, err := r.LookPath("heif-convert"); err != nil {
-		return ErrNoHEIFConvert
+		return "", ErrNoHEIFConvert
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return "", err
 	}
 	tmp, err := os.CreateTemp("", "shrinkr-*.jpg")
 	if err != nil {
-		return err
+		return "", err
 	}
 	tmpPath := tmp.Name()
 	tmp.Close()
-	defer os.Remove(tmpPath)
 
 	out, err := r.Run(ctx, "heif-convert", "-q", "95", src, tmpPath)
 	if err != nil {
-		return fmt.Errorf("heif-convert: %w: %s", err, string(out))
+		os.Remove(tmpPath)
+		return "", fmt.Errorf("heif-convert: %w: %s", err, string(out))
 	}
-	return EncodeJPEG(ctx, r, tmpPath, dst, opts)
+	return tmpPath, nil
 }
