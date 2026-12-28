@@ -46,6 +46,22 @@ func (r *cwebpRunner) Run(_ context.Context, _ string, args ...string) ([]byte, 
 	return nil, os.WriteFile(args[len(args)-1], []byte("webp"), 0o600)
 }
 
+// Makes the source unreadable after encoding, so that copying it fails midway.
+type sourceBreakingCWebP struct {
+	cwebpRunner
+	src string
+}
+
+func (r *sourceBreakingCWebP) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if err := os.Remove(r.src); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(r.src, 0o700); err != nil {
+		return nil, err
+	}
+	return r.cwebpRunner.Run(ctx, name, args...)
+}
+
 type brokenExiftool struct{}
 
 func (brokenExiftool) LookPath(name string) (string, error) {
@@ -288,4 +304,17 @@ func TestProcessJobReportsOutputLeftAfterMetadataCopyFailure(t *testing.T) {
 			t.Errorf("err = %q, want it to contain %q", res.Err, want)
 		}
 	}
+}
+
+func TestProcessJobLeavesNoPartialCopyOfOriginal(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "a.webp")
+	if err := os.WriteFile(src, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	job := plan.Job{SrcPath: src, DstPath: filepath.Join(t.TempDir(), "a.webp"), Kind: plan.KindWebP, SrcSize: 1}
+	res := processJob(context.Background(), &sourceBreakingCWebP{src: src}, job, config.Preset{MinSavings: 0.1, WebPQuality: 80})
+	if res.Action != report.ActionFailed {
+		t.Fatalf("action = %v, want failed", res.Action)
+	}
+	assertMissing(t, job.DstPath)
 }

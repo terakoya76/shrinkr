@@ -213,9 +213,10 @@ func copyOriginal(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer df.Close()
-	if _, err := io.Copy(df, sf); err != nil {
-		return err
+	_, err = io.Copy(df, sf)
+	if err := errors.Join(err, df.Close()); err != nil {
+		// A partial copy would count as done on the next run.
+		return errors.Join(err, os.Remove(dst))
 	}
 	return nil
 }
