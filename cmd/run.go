@@ -96,10 +96,10 @@ func (c *RunCmd) Run(ctx Context) error {
 		progressbar.OptionShowIts(),
 	)
 
-	handler := func(hctx context.Context, job plan.Job) worker.Result {
+	handler := func(hctx context.Context, job plan.Job) report.Result {
 		return processJob(hctx, r, job, merged)
 	}
-	worker.Run(ctx.Ctx, jobs, effectiveWorkers(c.Workers), handler, func(res worker.Result) {
+	worker.Run(ctx.Ctx, jobs, effectiveWorkers(c.Workers), handler, func(res report.Result) {
 		rec.Add(res)
 		_ = bar.Add(1)
 	})
@@ -127,13 +127,13 @@ func effectiveWorkers(n int) int {
 	return runtime.NumCPU()
 }
 
-func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Preset) worker.Result {
+func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Preset) report.Result {
 	if job.OutputTakenBy != "" {
 		err := fmt.Errorf("%s has the same output; rename this file and run again", job.OutputTakenBy)
-		return worker.Result{Job: job, Action: worker.ActionFailed, Err: err}
+		return report.Result{Job: job, Action: report.ActionFailed, Err: err}
 	}
 	if plan.ShouldSkip(job, false) {
-		return worker.Result{Job: job, Action: worker.ActionSkipped, Reason: "output current"}
+		return report.Result{Job: job, Action: report.ActionSkipped, Reason: "output current"}
 	}
 	var err error
 	switch job.Kind {
@@ -160,19 +160,19 @@ func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Pre
 		if errors.Is(err, image.ErrNoCWebP) ||
 			errors.Is(err, image.ErrNoHEIFConvert) ||
 			errors.Is(err, video.ErrNoFFmpeg) {
-			return worker.Result{Job: job, Action: worker.ActionSkipped, Reason: err.Error()}
+			return report.Result{Job: job, Action: report.ActionSkipped, Reason: err.Error()}
 		}
 		_ = os.Remove(job.DstPath)
-		return worker.Result{Job: job, Action: worker.ActionFailed, Err: err}
+		return report.Result{Job: job, Action: report.ActionFailed, Err: err}
 	}
 	if err := image.CopyMetadata(ctx, r, job.SrcPath, job.DstPath); err != nil {
 		// A leftover output would count as done on the next run and hide the missing metadata.
 		err = errors.Join(fmt.Errorf("copy metadata: %w", err), os.Remove(job.DstPath))
-		return worker.Result{Job: job, Action: worker.ActionFailed, Err: err}
+		return report.Result{Job: job, Action: report.ActionFailed, Err: err}
 	}
 	dstInfo, statErr := os.Stat(job.DstPath)
 	if statErr != nil {
-		return worker.Result{Job: job, Action: worker.ActionFailed, Err: statErr}
+		return report.Result{Job: job, Action: report.ActionFailed, Err: statErr}
 	}
 	dstSize := dstInfo.Size()
 
@@ -181,15 +181,15 @@ func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Pre
 		if saved < p.MinSavings {
 			_ = os.Remove(job.DstPath)
 			if err := copyOriginal(job.SrcPath, job.DstPath); err != nil {
-				return worker.Result{Job: job, Action: worker.ActionFailed, Err: err}
+				return report.Result{Job: job, Action: report.ActionFailed, Err: err}
 			}
-			return worker.Result{
-				Job: job, Action: worker.ActionCopied, DstSize: job.SrcSize,
+			return report.Result{
+				Job: job, Action: report.ActionCopied, DstSize: job.SrcSize,
 				Reason: fmt.Sprintf("savings %.1f%% below threshold; kept original", saved*100),
 			}
 		}
 	}
-	return worker.Result{Job: job, Action: worker.ActionCompressed, DstSize: dstSize}
+	return report.Result{Job: job, Action: report.ActionCompressed, DstSize: dstSize}
 }
 
 // Google Photos handles JPEG identically to HEIC for timeline placement as long

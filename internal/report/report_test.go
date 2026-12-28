@@ -8,19 +8,18 @@ import (
 	"testing"
 
 	"github.com/terakoya76/shrinkr/internal/plan"
-	"github.com/terakoya76/shrinkr/internal/worker"
 )
 
 func TestRecorderSummary(t *testing.T) {
 	r := New()
-	r.Add(worker.Result{
+	r.Add(Result{
 		Job:     plan.Job{RelPath: "a.jpg", Kind: plan.KindJPEG, SrcSize: 1_000_000},
-		Action:  worker.ActionCompressed,
+		Action:  ActionCompressed,
 		DstSize: 300_000,
 	})
-	r.Add(worker.Result{
+	r.Add(Result{
 		Job:     plan.Job{RelPath: "b.mp4", Kind: plan.KindVideo, SrcSize: 5_000_000},
-		Action:  worker.ActionSkipped,
+		Action:  ActionSkipped,
 		DstSize: 0,
 		Reason:  "output current",
 	})
@@ -47,9 +46,9 @@ func TestRecorderSummary(t *testing.T) {
 
 func TestRecorderWriteJSON(t *testing.T) {
 	r := New()
-	r.Add(worker.Result{
+	r.Add(Result{
 		Job:     plan.Job{RelPath: "a.jpg", Kind: plan.KindJPEG, SrcSize: 100},
-		Action:  worker.ActionCompressed,
+		Action:  ActionCompressed,
 		DstSize: 40,
 	})
 	path := filepath.Join(t.TempDir(), "report.json")

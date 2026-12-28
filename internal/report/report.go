@@ -1,4 +1,4 @@
-// Package report aggregates worker Results into a summary and optional JSON
+// Package report aggregates job Results into a summary and optional JSON
 // output. It is deliberately serial — the caller feeds Results one at a time.
 package report
 
@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-
-	"github.com/terakoya76/shrinkr/internal/worker"
 )
 
 type Entry struct {
@@ -42,7 +40,7 @@ func New() *Recorder {
 	return &Recorder{}
 }
 
-func (r *Recorder) Add(res worker.Result) {
+func (r *Recorder) Add(res Result) {
 	r.summary.TotalJobs++
 	e := Entry{
 		Rel:     res.Job.RelPath,
@@ -58,17 +56,17 @@ func (r *Recorder) Add(res worker.Result) {
 	r.summary.Entries = append(r.summary.Entries, e)
 
 	switch res.Action {
-	case worker.ActionCompressed:
+	case ActionCompressed:
 		r.summary.Compressed++
 		r.summary.SrcBytes += res.Job.SrcSize
 		r.summary.DstBytes += res.DstSize
-	case worker.ActionCopied:
+	case ActionCopied:
 		r.summary.Copied++
 		r.summary.SrcBytes += res.Job.SrcSize
 		r.summary.DstBytes += res.DstSize
-	case worker.ActionSkipped:
+	case ActionSkipped:
 		r.summary.Skipped++
-	case worker.ActionFailed:
+	case ActionFailed:
 		r.summary.Failed++
 	}
 }
