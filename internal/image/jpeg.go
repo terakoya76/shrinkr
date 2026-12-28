@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/image/draw"
 
-	"github.com/terakoya76/shrinkr/internal/runner"
+	"github.com/terakoya76/shrinkr/internal/extcmd"
 )
 
 type JPEGOptions struct {
@@ -24,7 +24,7 @@ type JPEGOptions struct {
 // or libjpeg-turbo) is available it is preferred because it consistently
 // yields 15-30% smaller output at the same visual quality. Otherwise the
 // pure-Go image/jpeg encoder is used.
-func EncodeJPEG(ctx context.Context, r runner.Runner, src, dst string, opts JPEGOptions) error {
+func EncodeJPEG(ctx context.Context, r extcmd.Runner, src, dst string, opts JPEGOptions) error {
 	img, err := loadAndFit(src, opts.MaxEdge)
 	if err != nil {
 		return err
@@ -75,7 +75,7 @@ func fit(img image.Image, maxEdge int) image.Image {
 	return dst
 }
 
-func encodeViaMozJPEG(ctx context.Context, r runner.Runner, img image.Image, dst string, quality int) error {
+func encodeViaMozJPEG(ctx context.Context, r extcmd.Runner, img image.Image, dst string, quality int) error {
 	// Hand cjpeg a PPM (P6) intermediate rather than a PNG: PNG input was only
 	// added to libjpeg-turbo's cjpeg in v3.0, and Ubuntu 24.04 still ships 2.1.5.
 	// PPM has been accepted by every cjpeg for decades.

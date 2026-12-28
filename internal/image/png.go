@@ -7,13 +7,13 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/terakoya76/shrinkr/internal/runner"
+	"github.com/terakoya76/shrinkr/internal/extcmd"
 )
 
 // OptimizePNG runs oxipng in-place when available; otherwise copies src to dst
 // unchanged (PNGs from phone cameras are rare and rarely benefit from pure-Go
 // re-encoding).
-func OptimizePNG(ctx context.Context, r runner.Runner, src, dst string) error {
+func OptimizePNG(ctx context.Context, r extcmd.Runner, src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}

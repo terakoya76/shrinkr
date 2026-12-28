@@ -3,7 +3,7 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/terakoya76/shrinkr/internal/runner"
+	"github.com/terakoya76/shrinkr/internal/extcmd"
 )
 
 type DoctorCmd struct{}
@@ -25,7 +25,7 @@ var deps = []depSpec{
 }
 
 func (c *DoctorCmd) Run(ctx Context) error {
-	r := runner.Exec{}
+	r := extcmd.Exec{}
 	fmt.Println("shrinkr external dependency check")
 	fmt.Println()
 	anyMissing := false

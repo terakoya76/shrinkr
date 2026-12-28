@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/terakoya76/shrinkr/internal/runner"
+	"github.com/terakoya76/shrinkr/internal/extcmd"
 )
 
 var ErrNoFFmpeg = errors.New("ffmpeg not installed; skipping video file")
@@ -26,7 +26,7 @@ type Options struct {
 // H.264 is a less efficient codec than HEVC — transcoding a well-tuned HEVC
 // source to H.264 at the same CRF often produces a file larger than the
 // original, which is the opposite of what a compression tool should do.
-func Encode(ctx context.Context, r runner.Runner, src, dst string, opts Options) error {
+func Encode(ctx context.Context, r extcmd.Runner, src, dst string, opts Options) error {
 	if _, err := r.LookPath("ffmpeg"); err != nil {
 		return ErrNoFFmpeg
 	}

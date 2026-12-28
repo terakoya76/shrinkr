@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/terakoya76/shrinkr/internal/runner"
+	"github.com/terakoya76/shrinkr/internal/extcmd"
 )
 
 var ErrNoHEIFConvert = errors.New("heif-convert not installed; skipping HEIC file")
@@ -16,7 +16,7 @@ var ErrNoHEIFConvert = errors.New("heif-convert not installed; skipping HEIC fil
 // dstDir, where the caller writes the result, before the conversion so that an
 // unusable destination fails first. It returns ErrNoHEIFConvert when
 // heif-convert is not installed.
-func DecodeHEIC(ctx context.Context, r runner.Runner, src, dstDir string) (string, error) {
+func DecodeHEIC(ctx context.Context, r extcmd.Runner, src, dstDir string) (string, error) {
 	if _, err := r.LookPath("heif-convert"); err != nil {
 		return "", ErrNoHEIFConvert
 	}
