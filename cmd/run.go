@@ -97,7 +97,7 @@ func (c *RunCmd) Run(ctx Context) error {
 	)
 
 	handler := func(hctx context.Context, job plan.Job) report.Result {
-		return processJob(hctx, r, job, merged)
+		return processJob(hctx, r, job, merged, c.Overwrite)
 	}
 	worker.Run(ctx.Ctx, jobs, effectiveWorkers(c.Workers), handler, func(res report.Result) {
 		rec.Add(res)
@@ -127,12 +127,12 @@ func effectiveWorkers(n int) int {
 	return runtime.NumCPU()
 }
 
-func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Preset) report.Result {
+func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Preset, overwrite bool) report.Result {
 	if job.OutputTakenBy != "" {
 		err := fmt.Errorf("%s has the same output; rename this file and run again", job.OutputTakenBy)
 		return report.Result{Job: job, Action: report.ActionFailed, Err: err}
 	}
-	if plan.ShouldSkip(job, false) {
+	if plan.ShouldSkip(job, overwrite) {
 		return report.Result{Job: job, Action: report.ActionSkipped, Reason: "output current"}
 	}
 	var err error
