@@ -2,6 +2,7 @@ package plan
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,8 @@ type Job struct {
 	OutputTakenBy string
 	// OutputShared is set on the job that writes DstPath when other jobs name it in OutputTakenBy.
 	OutputShared bool
+	// Unreadable is the error from reading the file. Its Kind is then unknown, and it cannot be processed.
+	Unreadable error
 }
 
 // OriginalPath returns where to write the source when it is kept uncompressed.
@@ -125,9 +128,10 @@ type WalkOptions struct {
 
 // Walk enumerates Jobs for every media file under Src, mirroring the tree
 // into Dst. Non-media files and dirs matching skip patterns are ignored.
+// A file that cannot be read may be a photo, so it gets a Job with Unreadable set.
 // When several files have the same output, only one job may write it, and the
-// others name that job in OutputTakenBy. Files that the globs leave out and
-// files that cannot be read get no Job, but they still count here.
+// others name that job in OutputTakenBy. Files that the globs leave out get no
+// Job, but they still count here.
 func Walk(opts WalkOptions) ([]Job, error) {
 	src := filepath.Clean(opts.Src)
 	dst := filepath.Clean(opts.Dst)
@@ -158,17 +162,22 @@ func Walk(opts WalkOptions) ([]Job, error) {
 		if kind == KindUnknown && unreadable == nil {
 			return nil
 		}
+		if unreadable != nil && isDir(path) {
+			return nil
+		}
 		info, err := d.Info()
 		if err != nil {
 			return err
 		}
 		jobs = append(jobs, Job{
 			SrcPath: path,
-			DstPath: filepath.Join(dst, dstRel(rel, kind)),
-			RelPath: rel,
-			Kind:    kind,
-			SrcSize: info.Size(),
-			SrcMod:  info.ModTime().Unix(),
+			// An earlier run may have written an unreadable file's output, so no other file may take that name.
+			DstPath:    filepath.Join(dst, dstRel(rel, cmp.Or(kind, kindFromExt(path)))),
+			RelPath:    rel,
+			Kind:       kind,
+			SrcSize:    info.Size(),
+			SrcMod:     info.ModTime().Unix(),
+			Unreadable: unreadable,
 		})
 		return nil
 	})
@@ -179,6 +188,12 @@ func Walk(opts WalkOptions) ([]Job, error) {
 	assignOutputs(jobs, runtime.GOOS == "darwin" || runtime.GOOS == "windows")
 	// Filtering earlier would hide that a file left out here owns the output of a selected one.
 	return selectJobs(jobs, opts)
+}
+
+// WalkDir does not follow links, so it reports a link to a directory as a file.
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // dstRel replaces the extension when the output format differs from input.
@@ -227,9 +242,6 @@ func assignOutputs(jobs []Job, ignoreCase bool) {
 func selectJobs(jobs []Job, opts WalkOptions) ([]Job, error) {
 	var selected []Job
 	for _, job := range jobs {
-		if job.Kind == KindUnknown {
-			continue
-		}
 		name := filepath.Base(job.SrcPath)
 		if opts.IncludeGlob != "" {
 			ok, err := filepath.Match(opts.IncludeGlob, name)

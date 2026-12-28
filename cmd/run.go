@@ -80,8 +80,8 @@ func (c *RunCmd) Run(ctx Context) error {
 	if c.DryRun {
 		for _, j := range jobs {
 			note := ""
-			if j.OutputTakenBy != "" {
-				note = fmt.Sprintf("  (will fail: %s has the same output)", j.OutputTakenBy)
+			if err := blocker(j); err != nil {
+				note = fmt.Sprintf("  (will fail: %v)", err)
 			}
 			fmt.Printf("  %s  %s -> %s%s\n", j.Kind, j.SrcPath, j.DstPath, note)
 		}
@@ -127,9 +127,18 @@ func effectiveWorkers(n int) int {
 	return runtime.NumCPU()
 }
 
-func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Preset, overwrite bool) report.Result {
+func blocker(job plan.Job) error {
+	if job.Unreadable != nil {
+		return job.Unreadable
+	}
 	if job.OutputTakenBy != "" {
-		err := fmt.Errorf("%s has the same output; rename this file and run again", job.OutputTakenBy)
+		return fmt.Errorf("%s has the same output; rename this file and run again", job.OutputTakenBy)
+	}
+	return nil
+}
+
+func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Preset, overwrite bool) report.Result {
+	if err := blocker(job); err != nil {
 		return report.Result{Job: job, Action: report.ActionFailed, Err: err}
 	}
 	// A killed run leaves its partial copy. If this fails, a new copy fails too.

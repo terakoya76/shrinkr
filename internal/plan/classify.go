@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -48,27 +49,7 @@ func Classify(path string) (Kind, error) {
 	} else if k != KindUnknown {
 		return k, nil
 	}
-	switch ext := strings.ToLower(extOf(path)); ext {
-	case ".jpg", ".jpeg":
-		return KindJPEG, nil
-	case ".png":
-		return KindPNG, nil
-	case ".heic", ".heif":
-		return KindHEIC, nil
-	case ".webp":
-		return KindWebP, nil
-	case ".mp4", ".mov", ".mkv", ".avi", ".3gp", ".m4v", ".webm":
-		return KindVideo, nil
-	}
-	return KindUnknown, nil
-}
-
-func extOf(path string) string {
-	i := strings.LastIndex(path, ".")
-	if i < 0 {
-		return ""
-	}
-	return path[i:]
+	return kindFromExt(path), nil
 }
 
 func sniff(path string) (Kind, error) {
@@ -108,4 +89,20 @@ func sniff(path string) (Kind, error) {
 		return KindVideo, nil
 	}
 	return KindUnknown, nil
+}
+
+func kindFromExt(path string) Kind {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg":
+		return KindJPEG
+	case ".png":
+		return KindPNG
+	case ".heic", ".heif":
+		return KindHEIC
+	case ".webp":
+		return KindWebP
+	case ".mp4", ".mov", ".mkv", ".avi", ".3gp", ".m4v", ".webm":
+		return KindVideo
+	}
+	return KindUnknown
 }
