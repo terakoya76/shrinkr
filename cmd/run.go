@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 
 	"github.com/schollz/progressbar/v3"
 
@@ -92,7 +94,14 @@ func (c *RunCmd) Run(ctx Context) error {
 		progressbar.OptionShowIts(),
 	)
 
+	// a.HEIC and a.jpg share the output a.jpg, and a job that fails removes its output.
+	// macOS file systems ignore case by default, so a.JPG is the same output too.
+	var outputLocks sync.Map
 	handler := func(hctx context.Context, job plan.Job) worker.Result {
+		v, _ := outputLocks.LoadOrStore(strings.ToLower(job.DstPath), new(sync.Mutex))
+		mu := v.(*sync.Mutex)
+		mu.Lock()
+		defer mu.Unlock()
 		return processJob(hctx, r, job, merged)
 	}
 	worker.Run(ctx.Ctx, jobs, effectiveWorkers(c.Workers), handler, func(res worker.Result) {
@@ -158,7 +167,9 @@ func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Pre
 		return worker.Result{Job: job, Action: worker.ActionFailed, Err: err}
 	}
 	if err := image.CopyMetadata(ctx, r, job.SrcPath, job.DstPath); err != nil {
-		return worker.Result{Job: job, Action: worker.ActionFailed, Err: fmt.Errorf("copy metadata: %w", err)}
+		// A leftover output would count as done on the next run and hide the missing metadata.
+		err = errors.Join(fmt.Errorf("copy metadata: %w", err), os.Remove(job.DstPath))
+		return worker.Result{Job: job, Action: worker.ActionFailed, Err: err}
 	}
 	dstInfo, statErr := os.Stat(job.DstPath)
 	if statErr != nil {

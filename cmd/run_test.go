@@ -46,6 +46,21 @@ func (r *cwebpRunner) Run(_ context.Context, _ string, args ...string) ([]byte, 
 	return nil, os.WriteFile(args[len(args)-1], []byte("webp"), 0o600)
 }
 
+type brokenExiftool struct{}
+
+func (brokenExiftool) LookPath(name string) (string, error) {
+	if name == "exiftool" {
+		return name, nil
+	}
+	return "", errors.New("not found")
+}
+
+// A killed exiftool leaves its temporary file behind.
+func (brokenExiftool) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
+	_ = os.WriteFile(args[len(args)-1]+"_exiftool_tmp", nil, 0o600)
+	return nil, errors.New("broken")
+}
+
 func writeJPEG(path string, width, height int) error {
 	f, err := os.Create(path)
 	if err != nil {
@@ -68,6 +83,46 @@ func assertMissing(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("%s still exists", path)
+	}
+}
+
+// exiftool fails when another run on the same output still holds its temporary file.
+const exclusiveExiftool = `#!/bin/sh
+for dst; do :; done
+tmp="${dst}_exiftool_tmp"
+(set -C; : > "$tmp") 2>/dev/null || { echo "Temporary file already exists: $tmp"; exit 1; }
+sleep 0.3
+cp "$dst" "$tmp" && mv "$tmp" "$dst"
+`
+
+func TestRunKeepsOutputSharedByTwoInputs(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "exiftool"), []byte(exclusiveExiftool), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	src, dst := t.TempDir(), t.TempDir()
+	for _, name := range []string{"a.HEIC", "a.jpg"} {
+		if err := writeJPEG(filepath.Join(src, name), 40, 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reportPath := filepath.Join(t.TempDir(), "report.json")
+
+	c := RunCmd{Src: src, Dst: dst, Preset: "balanced", Workers: 2, ReportPath: reportPath}
+	if err := c.Run(Context{Ctx: context.Background()}); err != nil {
+		t.Errorf("run: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dst, "a.jpg")); err != nil {
+		t.Errorf("output: %v", err)
+	}
+	report, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(report), `"failed": 0`) {
+		t.Errorf("report = %s, want no failed job", report)
 	}
 }
 
@@ -144,5 +199,51 @@ func TestProcessJobWebPAppliesPresetSizeLimit(t *testing.T) {
 	}
 	if args := strings.Join(r.args, " "); !strings.Contains(args, "-resize 100 0 ") {
 		t.Errorf("cwebp args = %q, want -resize 100 0", args)
+	}
+}
+
+func TestProcessJobFailsAgainAfterMetadataCopyFailure(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "a.jpg")
+	if err := writeJPEG(src, 40, 20); err != nil {
+		t.Fatal(err)
+	}
+	job := plan.Job{SrcPath: src, DstPath: filepath.Join(t.TempDir(), "a.jpg"), Kind: plan.KindJPEG}
+	for _, run := range []string{"first", "second"} {
+		res := processJob(context.Background(), brokenExiftool{}, job, config.Preset{JPEGQuality: 80})
+		if res.Action != worker.ActionFailed {
+			t.Errorf("%s run: action = %v, want failed", run, res.Action)
+		}
+		assertMissing(t, job.DstPath)
+		assertMissing(t, job.DstPath+"_exiftool_tmp")
+	}
+}
+
+func TestProcessJobReportsOutputLeftAfterMetadataCopyFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove files from a read-only directory")
+	}
+	src := filepath.Join(t.TempDir(), "a.jpg")
+	if err := writeJPEG(src, 40, 20); err != nil {
+		t.Fatal(err)
+	}
+	dstDir := t.TempDir()
+	dst := filepath.Join(dstDir, "a.jpg")
+	if err := os.WriteFile(dst, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dstDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dstDir, 0o700) })
+
+	job := plan.Job{SrcPath: src, DstPath: dst, Kind: plan.KindJPEG}
+	res := processJob(context.Background(), brokenExiftool{}, job, config.Preset{JPEGQuality: 80})
+	if res.Action != worker.ActionFailed {
+		t.Fatalf("action = %v, want failed", res.Action)
+	}
+	for _, want := range []string{"copy metadata", "remove " + dst} {
+		if !strings.Contains(res.Err.Error(), want) {
+			t.Errorf("err = %q, want it to contain %q", res.Err, want)
+		}
 	}
 }
