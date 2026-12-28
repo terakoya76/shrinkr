@@ -86,44 +86,86 @@ func assertMissing(t *testing.T, path string) {
 	}
 }
 
-// exiftool fails when another run on the same output still holds its temporary file.
-const exclusiveExiftool = `#!/bin/sh
-for dst; do :; done
-tmp="${dst}_exiftool_tmp"
-(set -C; : > "$tmp") 2>/dev/null || { echo "Temporary file already exists: $tmp"; exit 1; }
-sleep 0.3
-cp "$dst" "$tmp" && mv "$tmp" "$dst"
-`
-
-func TestRunKeepsOutputSharedByTwoInputs(t *testing.T) {
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "exiftool"), []byte(exclusiveExiftool), 0o700); err != nil {
+func TestRunFailsInputWhoseOutputBelongsToAnotherFile(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	src, dst := t.TempDir(), t.TempDir()
+	for name, width := range map[string]int{"a.HEIC": 40, "a.jpg": 80} {
+		if err := writeJPEG(filepath.Join(src, name), width, 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An earlier run can have made the output from a.HEIC.
+	if err := writeJPEG(filepath.Join(dst, "a.jpg"), 40, 20); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	reportPath := filepath.Join(t.TempDir(), "report.json")
+
+	for _, run := range []string{"first", "second"} {
+		c := RunCmd{Src: src, Dst: dst, Preset: "balanced", Workers: 2, ReportPath: reportPath}
+		if err := c.Run(Context{Ctx: context.Background()}); err != nil {
+			t.Errorf("%s run: %v", run, err)
+		}
+
+		f, err := os.Open(filepath.Join(dst, "a.jpg"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := jpeg.DecodeConfig(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Width != 80 {
+			t.Errorf("%s run: output width = %d, want 80 from a.jpg", run, got.Width)
+		}
+		report, err := os.ReadFile(reportPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{`"failed": 1`, "a.jpg has the same output"} {
+			if !strings.Contains(string(report), want) {
+				t.Errorf("%s run: report = %s, want it to contain %q", run, report, want)
+			}
+		}
+	}
+}
+
+func TestRunDryRunShowsWhichInputWillFail(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	for _, name := range []string{"a.HEIC", "a.jpg"} {
 		if err := writeJPEG(filepath.Join(src, name), 40, 20); err != nil {
 			t.Fatal(err)
 		}
 	}
-	reportPath := filepath.Join(t.TempDir(), "report.json")
-
-	c := RunCmd{Src: src, Dst: dst, Preset: "balanced", Workers: 2, ReportPath: reportPath}
-	if err := c.Run(Context{Ctx: context.Background()}); err != nil {
-		t.Errorf("run: %v", err)
-	}
-
-	if _, err := os.Stat(filepath.Join(dst, "a.jpg")); err != nil {
-		t.Errorf("output: %v", err)
-	}
-	report, err := os.ReadFile(reportPath)
+	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(report), `"failed": 0`) {
-		t.Errorf("report = %s, want no failed job", report)
+	defer out.Close()
+	stdout := os.Stdout
+	t.Cleanup(func() { os.Stdout = stdout })
+	os.Stdout = out
+
+	c := RunCmd{Src: src, Dst: dst, Preset: "balanced", DryRun: true}
+	if err := c.Run(Context{Ctx: context.Background()}); err != nil {
+		t.Fatal(err)
 	}
+
+	got, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, wantNote := range map[string]bool{"a.HEIC": true, "a.jpg": false} {
+		_, line, found := strings.Cut(string(got), filepath.Join(src, name)+" -> ")
+		if !found {
+			t.Fatalf("output = %q, want a line for %s", got, name)
+		}
+		line, _, _ = strings.Cut(line, "\n")
+		if strings.Contains(line, "a.jpg has the same output") != wantNote {
+			t.Errorf("%s: line ends with %q, want a note about the failure: %v", name, line, wantNote)
+		}
+	}
+	assertMissing(t, filepath.Join(dst, "a.jpg"))
 }
 
 func TestProcessJobHEIC(t *testing.T) {

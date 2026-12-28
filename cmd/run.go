@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
-	"sync"
 
 	"github.com/schollz/progressbar/v3"
 
@@ -81,7 +79,11 @@ func (c *RunCmd) Run(ctx Context) error {
 
 	if c.DryRun {
 		for _, j := range jobs {
-			fmt.Printf("  %s  %s -> %s\n", j.Kind, j.SrcPath, j.DstPath)
+			note := ""
+			if j.OutputTakenBy != "" {
+				note = fmt.Sprintf("  (will fail: %s has the same output)", j.OutputTakenBy)
+			}
+			fmt.Printf("  %s  %s -> %s%s\n", j.Kind, j.SrcPath, j.DstPath, note)
 		}
 		return nil
 	}
@@ -94,14 +96,7 @@ func (c *RunCmd) Run(ctx Context) error {
 		progressbar.OptionShowIts(),
 	)
 
-	// a.HEIC and a.jpg share the output a.jpg, and a job that fails removes its output.
-	// macOS file systems ignore case by default, so a.JPG is the same output too.
-	var outputLocks sync.Map
 	handler := func(hctx context.Context, job plan.Job) worker.Result {
-		v, _ := outputLocks.LoadOrStore(strings.ToLower(job.DstPath), new(sync.Mutex))
-		mu := v.(*sync.Mutex)
-		mu.Lock()
-		defer mu.Unlock()
 		return processJob(hctx, r, job, merged)
 	}
 	worker.Run(ctx.Ctx, jobs, effectiveWorkers(c.Workers), handler, func(res worker.Result) {
@@ -133,6 +128,10 @@ func effectiveWorkers(n int) int {
 }
 
 func processJob(ctx context.Context, r extcmd.Runner, job plan.Job, p config.Preset) worker.Result {
+	if job.OutputTakenBy != "" {
+		err := fmt.Errorf("%s has the same output; rename this file and run again", job.OutputTakenBy)
+		return worker.Result{Job: job, Action: worker.ActionFailed, Err: err}
+	}
 	if plan.ShouldSkip(job, false) {
 		return worker.Result{Job: job, Action: worker.ActionSkipped, Reason: "output current"}
 	}

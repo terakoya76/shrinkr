@@ -114,6 +114,7 @@ gphotos-uploader-cli push ~/photos-slim
 - **Metadata preservation**: EXIF (`DateTimeOriginal`, GPS, orientation, ...) is copied to the destination with `exiftool -TagsFromFile`. Video container metadata (`creation_time`, ...) is preserved via `ffmpeg -map_metadata 0`. File mtime is aligned to the source.
 - **Idempotent**: If the destination already exists and is not older than the source, the job is skipped. Use `--overwrite` to force.
 - **min-savings**: If the compressed output is larger than `(1 - min-savings) * source_size`, shrinkr writes the original bytes instead. Avoids re-encoding when the result would not actually save space.
+- **Same output name**: `a.heic` and `a.jpg` in one folder would both become `a.jpg`. The file that keeps its name is processed, and the other one fails. This also holds when a glob leaves out the file that keeps its name, or when that file cannot be read. Rename the file that failed and run again. Until then, the other file is processed on every run even if its output exists, because that output may come from the file that failed. It is skipped only when its output is the source file itself.
 - **Error handling**: Not fail-fast. A failing job is skipped and the run continues; the per-file error message only lives in the `--report` JSON, so pass `--report path.json` whenever you might want to debug failures. Exit code is 1 only if every job failed.
 
 ## Development
