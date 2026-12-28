@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 
 	"github.com/schollz/progressbar/v3"
@@ -135,7 +136,7 @@ func processJob(ctx context.Context, r runner.Runner, job plan.Job, p config.Pre
 	case plan.KindPNG:
 		err = image.OptimizePNG(ctx, r, job.SrcPath, job.DstPath)
 	case plan.KindHEIC:
-		err = image.EncodeHEICtoJPEG(ctx, r, job.SrcPath, job.DstPath, image.JPEGOptions{
+		err = encodeHEICToJPEG(ctx, r, job, image.JPEGOptions{
 			MaxEdge: p.ImageMaxEdge, Quality: p.JPEGQuality,
 		})
 	case plan.KindWebP:
@@ -179,6 +180,17 @@ func processJob(ctx context.Context, r runner.Runner, job plan.Job, p config.Pre
 		}
 	}
 	return worker.Result{Job: job, Action: worker.ActionCompressed, DstSize: dstSize}
+}
+
+// Google Photos handles JPEG identically to HEIC for timeline placement as long
+// as EXIF DateTimeOriginal is preserved.
+func encodeHEICToJPEG(ctx context.Context, r runner.Runner, job plan.Job, opts image.JPEGOptions) error {
+	decoded, err := image.DecodeHEIC(ctx, r, job.SrcPath, filepath.Dir(job.DstPath))
+	if err != nil {
+		return err
+	}
+	defer os.Remove(decoded)
+	return image.EncodeJPEG(ctx, r, decoded, job.DstPath, opts)
 }
 
 func copyOriginal(src, dst string) error {
