@@ -28,7 +28,7 @@ type RunCmd struct {
 	Workers        int     `default:"0" help:"Concurrent jobs (0 = NumCPU)."`
 	DryRun         bool    `help:"Plan and report but do not write output."`
 	MinSavings     float64 `default:"0" help:"Skip write if savings ratio is below this (0-1)."`
-	ImageMaxEdge   int     `default:"0" help:"Long-edge cap for images (0 = preset)."`
+	ImageMaxEdge   int     `default:"0" help:"Long-edge cap for JPEG, HEIC, and WebP (0 = preset). PNGs keep their size."`
 	VideoMaxHeight int     `default:"0" help:"Height cap for videos (0 = preset)."`
 	JPEGQuality    int     `default:"0" help:"JPEG quality (0 = preset)."`
 	WebPQuality    int     `name:"webp-quality" default:"0" help:"WebP quality (0 = preset)."`
@@ -141,7 +141,7 @@ func processJob(ctx context.Context, r runner.Runner, job plan.Job, p config.Pre
 		})
 	case plan.KindWebP:
 		err = image.EncodeWebP(ctx, r, job.SrcPath, job.DstPath, image.WebPOptions{
-			Quality: p.WebPQuality,
+			MaxEdge: p.ImageMaxEdge, Quality: p.WebPQuality,
 		})
 	case plan.KindVideo:
 		err = video.Encode(ctx, r, job.SrcPath, job.DstPath, video.Options{

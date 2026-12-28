@@ -7,6 +7,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/terakoya76/shrinkr/internal/config"
@@ -29,6 +30,20 @@ func (r *heifRunner) LookPath(name string) (string, error) {
 func (r *heifRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
 	r.tmpPath = args[len(args)-1]
 	return nil, r.convert(r.tmpPath)
+}
+
+type cwebpRunner struct{ args []string }
+
+func (r *cwebpRunner) LookPath(name string) (string, error) {
+	if name == "cwebp" {
+		return name, nil
+	}
+	return "", errors.New("not found")
+}
+
+func (r *cwebpRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
+	r.args = args
+	return nil, os.WriteFile(args[len(args)-1], []byte("webp"), 0o600)
 }
 
 func writeJPEG(path string, width, height int) error {
@@ -114,4 +129,20 @@ func TestProcessJobHEIC(t *testing.T) {
 		assertMissing(t, job.DstPath)
 		assertMissing(t, r.tmpPath)
 	})
+}
+
+func TestProcessJobWebPAppliesPresetSizeLimit(t *testing.T) {
+	job := plan.Job{
+		SrcPath: filepath.Join("..", "internal", "image", "testdata", "landscape.webp"),
+		DstPath: filepath.Join(t.TempDir(), "a.webp"),
+		Kind:    plan.KindWebP,
+	}
+	r := &cwebpRunner{}
+	res := processJob(context.Background(), r, job, config.Preset{ImageMaxEdge: 100, WebPQuality: 80})
+	if res.Action != worker.ActionCompressed {
+		t.Fatalf("action = %v, err = %v", res.Action, res.Err)
+	}
+	if args := strings.Join(r.args, " "); !strings.Contains(args, "-resize 100 0 ") {
+		t.Errorf("cwebp args = %q, want -resize 100 0", args)
+	}
 }
